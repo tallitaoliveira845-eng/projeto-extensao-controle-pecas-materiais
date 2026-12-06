@@ -1,5 +1,10 @@
+
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <limits.h>
+#include <ctype.h>
 
 #define MAX_PECAS 100
 #define MAX_LOTES 1000
@@ -20,162 +25,275 @@ Lote lotes[MAX_LOTES];
 int totalPecas = 0;
 int totalLotes = 0;
 
+/* Leitura segura de numeros inteiros */
+int lerInteiro(const char *mensagem, int *valor) {
+    char linha[100];
+    char *fim;
+    long numero;
+
+    printf("%s", mensagem);
+
+    if (fgets(linha, sizeof(linha), stdin) == NULL)
+        return 0;
+
+    errno = 0;
+    numero = strtol(linha, &fim, 10);
+
+    if (fim == linha || errno == ERANGE ||
+        numero < INT_MIN || numero > INT_MAX)
+        return 0;
+
+    while (isspace((unsigned char)*fim))
+        fim++;
+
+    if (*fim != '\0')
+        return 0;
+
+    *valor = (int)numero;
+    return 1;
+}
+
+/* Leitura segura de textos */
+int lerTexto(const char *mensagem, char *texto, int tamanho) {
+    printf("%s", mensagem);
+
+    if (fgets(texto, tamanho, stdin) == NULL)
+        return 0;
+
+    if (strchr(texto, '\n') == NULL) {
+        int caractere;
+
+        while ((caractere = getchar()) != '\n' &&
+               caractere != EOF) {}
+    }
+
+    texto[strcspn(texto, "\r\n")] = '\0';
+
+    if (texto[0] == '\0')
+        return 0;
+
+    return 1;
+}
+
+/* Localiza uma peca pelo codigo */
 int localizarPeca(int codigo) {
     for (int i = 0; i < totalPecas; i++) {
         if (pecas[i].codigo == codigo)
             return i;
     }
+
     return -1;
 }
 
-void salvarEstoque() {
-    FILE *arquivo = fopen("estoque.txt", "w");
+/* Salva os dados com verificacao de erros */
+int salvarEstoque() {
+    FILE *arquivo = fopen("estoque.tmp", "w");
 
     if (arquivo == NULL) {
-        printf("ERRO: Nao foi possivel salvar o estoque!\n");
-        return;
+        printf("ERRO: Nao foi possivel criar o arquivo temporario!\n");
+        return 0;
     }
 
-    fprintf(arquivo, "%d\n", totalPecas);
+    if (fprintf(arquivo, "%d\n", totalPecas) < 0)
+        goto erro;
 
     for (int i = 0; i < totalPecas; i++) {
-        fprintf(arquivo, "%d;%s\n",
-                pecas[i].codigo,
-                pecas[i].descricao);
+        if (fprintf(arquivo, "%d;%s\n",
+                    pecas[i].codigo,
+                    pecas[i].descricao) < 0)
+            goto erro;
     }
 
-    fprintf(arquivo, "%d\n", totalLotes);
+    if (fprintf(arquivo, "%d\n", totalLotes) < 0)
+        goto erro;
 
     for (int i = 0; i < totalLotes; i++) {
-        fprintf(arquivo, "%d;%d\n",
-                lotes[i].codigoPeca,
-                lotes[i].quantidade);
+        if (fprintf(arquivo, "%d;%d\n",
+                    lotes[i].codigoPeca,
+                    lotes[i].quantidade) < 0)
+            goto erro;
     }
 
+    if (fclose(arquivo) != 0) {
+        remove("estoque.tmp");
+        printf("ERRO ao finalizar a gravacao!\n");
+        return 0;
+    }
+
+    if (rename("estoque.tmp", "estoque.txt") != 0) {
+        remove("estoque.tmp");
+        printf("ERRO ao atualizar o arquivo de estoque!\n");
+        return 0;
+    }
+
+    return 1;
+
+erro:
     fclose(arquivo);
+    remove("estoque.tmp");
+    printf("ERRO durante a gravacao do estoque!\n");
+    return 0;
 }
 
+/* Recupera os dados armazenados */
 void carregarEstoque() {
     FILE *arquivo = fopen("estoque.txt", "r");
+    int quantidadePecas;
+    int quantidadeLotes;
 
     if (arquivo == NULL)
         return;
 
-    if (fscanf(arquivo, "%d\n", &totalPecas) != 1 ||
-        totalPecas < 0 || totalPecas > MAX_PECAS) {
-        totalPecas = 0;
-        fclose(arquivo);
-        return;
-    }
+    if (fscanf(arquivo, "%d", &quantidadePecas) != 1 ||
+        quantidadePecas < 0 || quantidadePecas > MAX_PECAS)
+        goto erro;
 
-    for (int i = 0; i < totalPecas; i++) {
+    for (int i = 0; i < quantidadePecas; i++) {
         if (fscanf(arquivo, "%d;%49[^\n]\n",
                    &pecas[i].codigo,
-                   pecas[i].descricao) != 2) {
-            totalPecas = i;
-            fclose(arquivo);
-            return;
-        }
+                   pecas[i].descricao) != 2)
+            goto erro;
+
+        if (pecas[i].codigo <= 0 ||
+            localizarPeca(pecas[i].codigo) != -1)
+            goto erro;
+
+        totalPecas++;
     }
 
-    if (fscanf(arquivo, "%d\n", &totalLotes) != 1 ||
-        totalLotes < 0 || totalLotes > MAX_LOTES) {
-        totalLotes = 0;
-        fclose(arquivo);
-        return;
-    }
+    if (fscanf(arquivo, "%d", &quantidadeLotes) != 1 ||
+        quantidadeLotes < 0 || quantidadeLotes > MAX_LOTES)
+        goto erro;
 
-    for (int i = 0; i < totalLotes; i++) {
-        if (fscanf(arquivo, "%d;%d\n",
+    for (int i = 0; i < quantidadeLotes; i++) {
+        if (fscanf(arquivo, "%d;%d",
                    &lotes[i].codigoPeca,
-                   &lotes[i].quantidade) != 2) {
-            totalLotes = i;
-            break;
-        }
+                   &lotes[i].quantidade) != 2)
+            goto erro;
+
+        if (localizarPeca(lotes[i].codigoPeca) == -1 ||
+            lotes[i].quantidade < 0)
+            goto erro;
+
+        totalLotes++;
     }
 
     fclose(arquivo);
+
+    printf("Dados anteriores recuperados com sucesso!\n");
+    return;
+
+erro:
+    fclose(arquivo);
+    totalPecas = 0;
+    totalLotes = 0;
+    printf("ERRO: Arquivo de estoque invalido ou incompleto!\n");
 }
 
+/* Cadastro de pecas */
 void cadastrarPeca() {
     int codigo;
+    char descricao[50];
 
     if (totalPecas >= MAX_PECAS) {
         printf("Limite de pecas atingido!\n");
         return;
     }
 
-    printf("Codigo da peca: ");
-    scanf("%d", &codigo);
+    if (!lerInteiro("Codigo da peca: ", &codigo)) {
+        printf("Codigo invalido!\n");
+        return;
+    }
+
+    if (codigo <= 0) {
+        printf("O codigo deve ser positivo!\n");
+        return;
+    }
 
     if (localizarPeca(codigo) != -1) {
         printf("Codigo ja cadastrado!\n");
         return;
     }
 
+    if (!lerTexto("Descricao da peca: ",
+                  descricao, sizeof(descricao))) {
+        printf("Descricao invalida!\n");
+        return;
+    }
+
     pecas[totalPecas].codigo = codigo;
-
-    printf("Descricao da peca: ");
-    scanf(" %49[^\n]", pecas[totalPecas].descricao);
-
+    strcpy(pecas[totalPecas].descricao, descricao);
     totalPecas++;
 
-    salvarEstoque();
+    if (!salvarEstoque()) {
+        totalPecas--;
+        printf("Cadastro cancelado: dados nao foram salvos.\n");
+        return;
+    }
 
     printf("Peca cadastrada com sucesso!\n");
 }
 
+/* Registro de entrada de materiais */
 void registrarEntrada() {
-    int codigo, quantidade;
+    int codigo;
+    int quantidade;
 
     if (totalLotes >= MAX_LOTES) {
         printf("Limite de lotes atingido!\n");
         return;
     }
 
-    printf("Codigo da peca: ");
-    scanf("%d", &codigo);
+    if (!lerInteiro("Codigo da peca: ", &codigo)) {
+        printf("Codigo invalido!\n");
+        return;
+    }
 
     if (localizarPeca(codigo) == -1) {
         printf("Peca nao encontrada!\n");
         return;
     }
 
-    printf("Quantidade recebida: ");
-    scanf("%d", &quantidade);
-
-    if (quantidade <= 0) {
+    if (!lerInteiro("Quantidade recebida: ", &quantidade) ||
+        quantidade <= 0) {
         printf("Quantidade invalida!\n");
         return;
     }
 
     lotes[totalLotes].codigoPeca = codigo;
     lotes[totalLotes].quantidade = quantidade;
-
     totalLotes++;
 
-    salvarEstoque();
+    if (!salvarEstoque()) {
+        totalLotes--;
+        printf("Entrada cancelada: dados nao foram salvos.\n");
+        return;
+    }
 
     printf("Entrada registrada com sucesso!\n");
 }
 
+/* Registro de saida utilizando FIFO */
 void registrarSaida() {
-    int codigo, quantidade;
+    int codigo;
+    int quantidade;
     int disponivel = 0;
     int restante;
 
-    printf("Codigo da peca: ");
-    scanf("%d", &codigo);
+    Lote lotesBackup[MAX_LOTES];
+
+    if (!lerInteiro("Codigo da peca: ", &codigo)) {
+        printf("Codigo invalido!\n");
+        return;
+    }
 
     if (localizarPeca(codigo) == -1) {
         printf("Peca nao encontrada!\n");
         return;
     }
 
-    printf("Quantidade para retirada: ");
-    scanf("%d", &quantidade);
-
-    if (quantidade <= 0) {
+    if (!lerInteiro("Quantidade para retirada: ", &quantidade) ||
+        quantidade <= 0) {
         printf("Quantidade invalida!\n");
         return;
     }
@@ -191,9 +309,11 @@ void registrarSaida() {
         return;
     }
 
+    memcpy(lotesBackup, lotes, sizeof(lotes));
+
     restante = quantidade;
 
-    /* FIFO: utiliza primeiro o lote mais antigo. */
+    /* Consome primeiro os lotes mais antigos */
     for (int i = 0; i < totalLotes && restante > 0; i++) {
         if (lotes[i].codigoPeca == codigo &&
             lotes[i].quantidade > 0) {
@@ -208,12 +328,17 @@ void registrarSaida() {
         }
     }
 
-    salvarEstoque();
+    if (!salvarEstoque()) {
+        memcpy(lotes, lotesBackup, sizeof(lotes));
+        printf("Saida cancelada: dados nao foram salvos.\n");
+        return;
+    }
 
     printf("Saida registrada com sucesso!\n");
     printf("Metodo FIFO aplicado!\n");
 }
 
+/* Consulta das quantidades disponiveis */
 void consultarEstoque() {
     printf("\n===== ESTOQUE DE PECAS =====\n");
 
@@ -237,6 +362,7 @@ void consultarEstoque() {
     }
 }
 
+/* Menu principal */
 int main() {
     int opcao;
 
@@ -249,13 +375,10 @@ int main() {
         printf("3 - Registrar saida (FIFO)\n");
         printf("4 - Consultar estoque\n");
         printf("0 - Sair\n");
-        printf("Escolha uma opcao: ");
 
-        if (scanf("%d", &opcao) != 1) {
-            int caractere;
-            while ((caractere = getchar()) != '\n' &&
-                   caractere != EOF) {}
-            opcao = -1;
+        if (!lerInteiro("Escolha uma opcao: ", &opcao)) {
+            printf("Opcao invalida! Digite um numero.\n");
+            continue;
         }
 
         switch (opcao) {
@@ -276,8 +399,10 @@ int main() {
                 break;
 
             case 0:
-                salvarEstoque();
-                printf("Dados salvos. Sistema encerrado!\n");
+                if (salvarEstoque())
+                    printf("Dados salvos. Sistema encerrado!\n");
+                else
+                    printf("ATENCAO: Nao foi possivel confirmar o salvamento!\n");
                 break;
 
             default:
